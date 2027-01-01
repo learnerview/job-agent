@@ -52,39 +52,184 @@ def _groq(system, user, max_tokens):
         return None
 
 
-def tailored_content(profile, job, scored, context="", research=None):
-    covered = ", ".join(scored["covered"][:8]) or "Python"
-    grounding = " ".join(plain(context).split()[:45])
-    company_note = plain((research or {}).get("summary", ""))[:180]
+def _lower_first(value):
+    text = str(value or "")
+    return text[:1].lower() + text[1:] if text else text
+
+
+def _clean_sentence(value, limit=220):
+    text = " ".join(str(value or "").split()).rstrip(".")
+    if len(text) <= limit:
+        return text
+    clipped = text[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return clipped + "..."
+
+
+def _education_parts(profile):
     education = profile.field("education", {}) or {}
-    degree = education.get("degree") or "Computer Science"
-    college = education.get("college") or ""
-    education_phrase = f"{degree} candidate" + (f" from {college}" if college else "")
-    summary = (f"{education_phrase} targeting {job.title} roles. Hands-on with {covered}, "
-               f"with production-minded applications, tested delivery and clear technical communication.")
-    if grounding:
-        summary += f" Resume evidence: {grounding}."
-    cover = (f"Dear Hiring Manager,\n\nI am applying for the {job.title} role at {job.company}. "
-             f"My resume-aligned skills include {covered}, and I have applied them in end-to-end "
-             f"projects with REST APIs, persistent storage and automated tests.\n\n"
-             f"My strongest relevant work is JobAgent: it discovers live postings, scores fit against a "
-             f"resume-derived profile, retrieves evidence from my resume with RAG, researches the company, "
-             f"generates tailored application material and autofills common form fields. "
-             f"I also bring Spring Boot, Redis and SQL engineering experience from software projects.")
-    if company_note:
-        cover += f"\n\nI noted that {company_note}"
-    signature = " | ".join(part for part in (profile.field("email"), profile.link("linkedin")) if part)
-    cover += (f"\n\nI would welcome the chance to discuss how I can contribute.\n\n"
-              f"Sincerely,\n{profile.field('name')}" + (f"\n{signature}" if signature else ""))
+    degree = " ".join(str(education.get("degree") or "Computer Science").split())
+    college = " ".join(str(education.get("college") or "").split())
+    facts = []
+    cgpa = " ".join(str(education.get("cgpa") or "").split())
+    gate = " ".join(str(education.get("gate") or "").split())
+    if cgpa:
+        facts.append(f"CGPA {cgpa}")
+    if gate:
+        facts.append(gate)
+    graduation = " ".join(str(education.get("graduation") or "").split())
+    if graduation:
+        facts.append(_lower_first(graduation))
+    return degree, college, facts
+
+
+def _role_title(job):
+    title = " ".join(str(job.title or "role").split())
+    if ", " in title and len(title) > 70:
+        title = title.split(", ", 1)[0]
+    if len(title) > 90:
+        title = title[:87].rsplit(" ", 1)[0] + "..."
+    return title
+
+
+def _join_skills(skills):
+    if not skills:
+        return ""
+    if len(skills) == 1:
+        return skills[0]
+    return ", ".join(skills[:-1]) + " and " + skills[-1]
+
+
+def _skill_labels(profile, scored, job, limit=6):
+    data = profile.as_dict()
+    covered, seen = [], set()
+    for skill in scored.get("covered", []):
+        canon = canonical_skill(skill)
+        if canon and canon not in seen:
+            seen.add(canon)
+            covered.append(canon)
+    if not covered:
+        for skill in profile.skills():
+            canon = canonical_skill(skill)
+            if canon and canon not in seen:
+                seen.add(canon)
+                covered.append(canon)
+            if len(covered) >= limit:
+                break
+    if not covered:
+        return []
+    pool = list(profile.skills())
+    pool.extend(data.get("basic_skills") or [])
+    for project in data.get("projects") or []:
+        pool.extend(project.get("stack") or [])
+    job_text = " ".join([job.title or "", " ".join(job.tags or []),
+                         job.description or ""]).lower()
+    labels = {}
+    for index, raw in enumerate(pool):
+        label = " ".join(str(raw or "").split())
+        if not label:
+            continue
+        canon = canonical_skill(label)
+        if canon not in seen:
+            continue
+        position = job_text.find(label.lower())
+        key = (position if position >= 0 else len(job_text) + 1, len(label), index)
+        if canon not in labels or key < labels[canon][0]:
+            labels[canon] = (key, label)
+    ordered = []
+    for canon in covered:
+        label = labels.get(canon, (None, canon))[1]
+        if label.lower() not in {item.lower() for item in ordered}:
+            ordered.append(label)
+        if len(ordered) >= limit:
+            break
+    return ordered
+
+
+def _ranked_projects(profile, scored):
+    required = {canonical_skill(skill) for skill in scored.get("required", [])}
+    ranked = []
+    for index, project in enumerate(profile.field("projects", []) or []):
+        stack = {canonical_skill(skill) for skill in project.get("stack", [])}
+        ranked.append((len(stack & required), index, project))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in ranked]
+
+
+def _project_phrase(project, limit=220):
+    name = " ".join(str(project.get("name") or "Project").split())
+    bullets = [str(item).strip() for item in project.get("bullets", []) if str(item).strip()]
+    if not bullets:
+        stack = ", ".join(str(item).strip() for item in project.get("stack", [])[:4] if str(item).strip())
+        return f"Worked on {name}" + (f" using {stack}." if stack else ".")
+    bullet = _clean_sentence(bullets[0], limit)
+    sentence = f"In {name}, I {_lower_first(bullet)}"
+    return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
+
+
+def _llm_profile_facts(profile, projects, skills, cp, degree, college, education_facts):
+    parts = [f"Name: {profile.field('name')}",
+             f"Education: {degree} at {college}; {', '.join(education_facts)}",
+             f"Skills: {', '.join(skills)}"]
+    for project in projects:
+        bullets = " ".join(str(item) for item in project.get("bullets", [])[:3])
+        stack = ", ".join(str(item) for item in project.get("stack", []))
+        parts.append(f"Project {project.get('name')} ({stack}): {bullets}")
+    if cp:
+        parts.append("Competitive programming: " + "; ".join(cp))
+    return " ".join(parts)
+
+
+def tailored_content(profile, job, scored, context="", research=None):
+    degree, college, education_facts = _education_parts(profile)
+    role = _role_title(job)
+    company = " ".join(str(job.company or "the company").split())
+    skills = _skill_labels(profile, scored, job)
+    projects = _ranked_projects(profile, scored)
+    cp = [str(item).strip() for item in (profile.field("competitive_programming", []) or [])
+          if str(item).strip()]
+
+    education_line = f"{degree} candidate" + (f" at {college}" if college else "")
+    if education_facts:
+        education_line += f"; {', '.join(education_facts)}"
+    summary = f"{education_line}. Targeting the {role} role at {company}"
+    summary += f", with hands-on skills in {_join_skills(skills)}." if skills else "."
+    project_names = [" ".join(str(project.get("name") or "").split()) for project in projects]
+    project_names = [name for name in project_names if name]
+    if project_names:
+        summary += f" Relevant project work: {', '.join(project_names[:3])}."
+    if cp:
+        summary += f" Competitive programming: {cp[0]}."
+
+    intro = f"I am applying for the {role} role at {company}. I am pursuing a {degree}"
+    if college:
+        intro += f" at {college}"
+    if education_facts:
+        intro += f" ({'; '.join(education_facts)})"
+    intro += "."
+    if skills:
+        intro += f" My hands-on project experience covers {_join_skills(skills)}."
+    paragraphs = ["Dear Hiring Manager,", intro]
+    project_sentences = [_project_phrase(project) for project in projects[:2]]
+    if project_sentences:
+        paragraphs.append(" ".join(project_sentences))
+    paragraphs.append(f"I would welcome the opportunity to discuss how I can contribute to {company}. "
+                      f"Thank you for your time and consideration.")
+    signature_links = " | ".join(part for part in (profile.field("email"), profile.link("linkedin")) if part)
+    paragraphs.append("Sincerely,\n" + str(profile.field("name") or "Candidate")
+                      + (f"\n{signature_links}" if signature_links else ""))
+    cover = "\n\n".join(paragraphs)
+
     if groq_enabled():
-        llm_summary = _groq("Write one tight resume summary under 55 words. No bullets.",
-                            f"Profile: {profile.field('name')}, {education_phrase}. "
-                            f"Skills: {covered}. Job: {job.title}. Description: {job.description}. "
-                            f"Resume evidence: {plain(context)}", 120)
-        llm_cover = _groq("Write a concise cover letter under 180 words. No invented facts.",
-                          f"Job: {job.title} at {job.company}. Skills: {covered}. "
-                          f"Description: {job.description}. Research: {company_note}. "
-                          f"Resume evidence: {plain(context)}", 260)
+        facts = _llm_profile_facts(profile, projects, skills, cp, degree, college, education_facts)
+        llm_summary = _groq(
+            "Write a concise resume summary under 65 words. Use only the facts provided. "
+            "Do not invent employers, metrics, experience, or technologies.",
+            f"Facts: {facts}. Target role: {role} at {company}. Description: {job.description}", 130)
+        llm_cover = _groq(
+            "Write a concise cover letter under 200 words addressed to Hiring Manager. "
+            "Use only the facts provided. Do not invent metrics, prior internships, or experience. "
+            "Avoid generic company trivia.",
+            f"Facts: {facts}. Target role: {role} at {company}. Description: {job.description}", 320)
         summary = llm_summary or summary
         cover = llm_cover or cover
     return {"summary": summary, "cover_letter": cover}
@@ -99,8 +244,7 @@ def render_resume_tex(profile, job, content, scored):
     data = profile.as_dict()
     education = data.get("education") or {}
     required = {canonical_skill(skill) for skill in scored["required"]}
-    projects = sorted(data.get("projects") or [],
-                      key=lambda project: -len({canonical_skill(skill) for skill in project.get("stack", [])} & required))
+    projects = _ranked_projects(profile, scored)
     skills = data.get("skills") or []
     ordered = [skill for skill in skills if canonical_skill(skill) in required] + \
               [skill for skill in skills if canonical_skill(skill) not in required]

@@ -100,10 +100,15 @@ for _key, _aliases in ALIASES.items():
 
 def canonical_skill(value):
     normalized = _normalize(value)
-    if normalized in ALIAS_LOOKUP:
-        return ALIAS_LOOKUP[normalized]
-    if normalized.endswith("s") and normalized[:-1] in ALIAS_LOOKUP:
-        return ALIAS_LOOKUP[normalized[:-1]]
+    candidates = [normalized]
+    without_version = re.sub(r"\s+v?\d+(?:\.\d+)*$", "", normalized)
+    if without_version != normalized:
+        candidates.append(without_version)
+    for candidate in candidates:
+        if candidate in ALIAS_LOOKUP:
+            return ALIAS_LOOKUP[candidate]
+        if candidate.endswith("s") and candidate[:-1] in ALIAS_LOOKUP:
+            return ALIAS_LOOKUP[candidate[:-1]]
     return normalized
 
 
@@ -128,7 +133,8 @@ def job_text(job):
 
 def is_tech_intern(job):
     title = (job.title or "").lower()
-    if any(_mentions(term, title) for term in NON_TECH_TITLE_TERMS):
+    primary_title = re.split(r"\s*[,;|–—]\s*|\s+-\s+", title, maxsplit=1)[0]
+    if any(_mentions(term, primary_title) for term in NON_TECH_TITLE_TERMS):
         return False
     return (any(_mentions(term, title) for term in INTERN_TERMS)
             and any(_mentions(term, title) for term in TECH_TERMS))

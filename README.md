@@ -132,7 +132,7 @@ The image never contains profile data. Mount `profile/` only if you want the con
 
 ## Verification
 
-- **72 tests pass** locally and from a clean copy containing only git-tracked files, with no `profile/` directory, using `python -m pytest -q` (one Starlette/httpx deprecation warning).
+- **76 tests pass** locally and from a clean copy containing only git-tracked files, with no `profile/` directory, using `python -m pytest -q` (one Starlette/httpx deprecation warning).
 - Tests cover scoring, deterministic freshness, profile normalization/fallback, fit evidence, source-replaced hybrid RAG with grounded fallback, intake/prepare, applications, outreach draft/send guardrails, contact risk, registry import restrictions, URL safety, API validation and security headers.
 - The FastAPI TestClient flow prepares a packet end to end; the UI uses escaped rendering and `http`/`https`-only URLs.
 - `profile/` is absent from the tracked tree; tests use generic sample data.

@@ -1,15 +1,29 @@
 from datetime import datetime, timezone
 
 from jobagent.job import Job
-from jobagent.match import rank_jobs, role_matches, score_job
+from jobagent.match import canonical_skill, rank_jobs, role_matches, score_job
 from jobagent.profile import Profile
 
 NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
 
 
+def test_canonical_skill_ignores_trailing_version():
+    assert canonical_skill("Java 21") == "java"
+    assert canonical_skill("Python 3.11") == "python"
+    assert canonical_skill("Spring Boot 3") == "spring"
+
+
 def job(title, description, tags=()):
     return Job("RemoteOK", title, title, "Acme", "Remote", "https://remoteok.com/j/1",
                "2026-11-29", description, tags)
+
+
+def test_tech_intern_title_with_team_suffix_is_recognized():
+    amazon = job("Software Development Engineer Intern – May 2027 (2 month), Amazon University Talent Acquisition",
+                 "Java, Python, SQL and cloud systems.")
+    assert role_matches(amazon, "sde")
+    hr = job("Talent Acquisition Intern", "Recruiting and human resources.")
+    assert not role_matches(hr, "sde")
 
 
 def test_role_and_fit():
